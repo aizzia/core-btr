@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 from pathlib import Path
 from core_btr import CoreBTRPod, query_constellation
+from core_btr.demo_suite import benchmark_live_windows
 
 
 def ordinary_scores(results, k=10):
@@ -18,6 +19,9 @@ def ordinary_scores(results, k=10):
         "returned": returned,
         "requested": requested,
         "empty": sum(not len(hits) for hits in results),
+        "false_matches": int(returned - correct),
+        "missing_slots": requested - returned,
+        "coverage": returned / requested if requested else None,
         "precision_at_k": correct / requested if requested else None,
         "precision_returned": correct / returned if returned else None,
     }
@@ -45,10 +49,26 @@ def run_csv_shootout(
     epochs: int = 35,
     evaluation_bundle: Optional[str] = None,
     skip_text_baseline: bool = False,
+    audit_out: Optional[str] = None,
+    local_egress_blocked: bool = False,
 ):
     if evaluation_bundle and export_bundle and Path(evaluation_bundle).resolve() == Path(export_bundle).resolve():
         raise ValueError("Evaluation and demo bundles require different paths.")
     df = pd.read_csv(csv_path)
+    needed = {c for c in (entity_col, time_col, label_col) if c}
+    if not needed.issubset(df.columns) or df[entity_col].isna().any():
+        raise ValueError("FAIL_CLOSED: Missing required columns or entity IDs.")
+    if label_col and (df[label_col].isna().any() or (df.groupby(entity_col)[label_col].nunique() > 1).any()):
+        raise ValueError("FAIL_CLOSED: Every entity must have one consistent label.")
+    if (scarce_label or novel_label) and not label_col:
+        raise ValueError("FAIL_CLOSED: Scarcity and novel cohorts require --label-col.")
+    if epochs < 1:
+        raise ValueError("FAIL_CLOSED: Epochs must be positive.")
+    if any(p and Path(p).resolve() == Path(csv_path).resolve() for p in (export_bundle,evaluation_bundle,audit_out)):
+        raise ValueError("FAIL_CLOSED: Output would overwrite input CSV.")
+    if audit_out and any(p and Path(p).resolve() == Path(audit_out).resolve() for p in (export_bundle,evaluation_bundle)):
+        raise ValueError("FAIL_CLOSED: Audit and bundle paths must be different.")
+    summary = {"suite": "local_csv", "split_seed": 42, "epochs": epochs}
     print(f"\n[CSV Shootout] Loaded {len(df):,} rows across {df[entity_col].nunique()} entities from '{csv_path}'")
 
     # Deterministic entity split: Train (50%) / DB Index (35%) / Held-Out Query (15%)
@@ -152,8 +172,13 @@ def run_csv_shootout(
         print("\n" + "=" * 72)
         print(f"  BENCHMARK SCORECARD: {os.path.basename(csv_path)}")
         print("=" * 72)
-        for name, hits in comparisons.items():
-            print(f"  {name} (ordinary queries): {ordinary_scores(hits)}")
+        summary["comparisons"] = {name: ordinary_scores(hits) for name, hits in comparisons.items()}
+        summary["scarcity"] = {"passed": scarce_hits, "total": scarce_total}
+        summary["novel_refusal"] = {"passed": empty_hits, "total": empty_total}
+        summary["live_latency"] = benchmark_live_windows(pod, query_df, entity_col, label_col)
+        for name, scores in summary["comparisons"].items():
+            print(f"  {name} (ordinary queries): {scores}")
+        print("  Live query latency:", {k:v for k,v in summary["live_latency"].items() if k != "raw_ms"})
         if ord_p10:
             print(f"  Legacy BTR mean query precision (empty scores zero): {np.mean(ord_p10):.1%}")
         if scarce_total:
@@ -162,6 +187,7 @@ def run_csv_shootout(
             print(f"  Fail-Closed Refusal (Novel Hardware Fault) : {empty_hits}/{empty_total} refused cleanly")
         print("=" * 72)
 
+    evaluation_audit = pod.to_sr11_7_audit_dict(summary, local_egress_blocked=local_egress_blocked)
     if export_bundle:
         os.makedirs(os.path.dirname(export_bundle) or ".", exist_ok=True)
         # Index full non-novel historical corpus before saving production pod
@@ -169,6 +195,14 @@ def run_csv_shootout(
         n_indexed = pod.index_dataframe(full_hist)
         pod.save(export_bundle)
         print(f"\n[Pod Exported] Indexed {n_indexed} historical runs -> {export_bundle}")
+
+    if audit_out:
+        import json
+        path = Path(audit_out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(evaluation_audit, indent=2, allow_nan=False) + "\n")
+        print(f"[Audit Exported] -> {audit_out}")
+    return summary
 
 
 if __name__ == "__main__":
@@ -183,6 +217,7 @@ if __name__ == "__main__":
     p.add_argument("--epochs", type=int, default=35)
     p.add_argument("--evaluation-bundle", help="Save the held-out scoring index before demo reindexing")
     p.add_argument("--skip-text-baseline", action="store_true", help="Skip MiniLM download and comparison")
+    p.add_argument("--audit-out", default=None, help="Optional path to write SR 11-7 JSON audit artifact")
     args = p.parse_args()
     run_csv_shootout(
         args.csv,
@@ -195,4 +230,5 @@ if __name__ == "__main__":
         args.epochs,
         args.evaluation_bundle,
         args.skip_text_baseline,
+        args.audit_out,
     )

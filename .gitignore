@@ -6,3 +6,6 @@ mock_duke_h5/
 artifacts/
 .DS_Store
 *.egg-info/
+
+build/
+dist/

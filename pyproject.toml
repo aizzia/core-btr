@@ -1,9 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "core-btr"
-version = "0.1.0"
+version = "0.2.0"
 description = "Deterministic multi-lens Set Transformer retrieval pod for sequential tabular & ARTIQ HDF5 telemetry"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "PolyForm-Small-Business-1.0.0"
+license-files = ["LICENSE", "NOTICE", "COMMERCIAL.md"]
 requires-python = ">=3.11"
 dependencies = [
     "torch>=2.2",
@@ -13,9 +19,22 @@ dependencies = [
     "h5py>=3.10",
     "fastapi>=0.110",
     "uvicorn>=0.29",
-    "fastmcp>=0.4",
+    "fastmcp>=4.2.4,<5",
     "pydantic>=2.6",
 ]
 
 [project.optional-dependencies]
 bench = ["sentence-transformers>=3.0"]
+
+[project.scripts]
+tabsense = "core_btr.cli:main"
+core-btr = "core_btr.cli:main"
+
+[tool.setuptools]
+py-modules = ["server", "csv_shootout", "verify_core", "artiq_h5_to_csv", "make_mock_artiq"]
+
+[tool.setuptools.packages.find]
+include = ["core_btr*"]
+
+[tool.setuptools.package-data]
+core_btr = ["data/*.btr", "data/*.sha256"]
