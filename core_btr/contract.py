@@ -177,6 +177,10 @@ def query_constellation(
     rrf_k: int = 60,
     exclude_id: Optional[str] = None,
 ) -> dict:
+    if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= 1000:
+        raise ValueError("FAIL_CLOSED: top_k must be between 1 and 1000.")
+    if any(not np.isfinite(query_slots[k]).all() for k in audit.admitted_lenses):
+        raise ValueError("FAIL_CLOSED: Non-finite query representation.")
     n_db = len(db_ids)
     rrf = np.zeros(n_db, dtype=np.float64)
     w_cos = np.zeros(n_db, dtype=np.float64)

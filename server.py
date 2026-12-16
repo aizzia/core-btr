@@ -1,12 +1,22 @@
 import os
+from pathlib import Path
 from typing import Any, Dict, List
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastmcp import FastMCP
-from pydantic import BaseModel
-from core_btr import CoreBTRPod
+from pydantic import BaseModel, Field
+from core_btr import BUNDLE_FORMAT, ENGINE_VERSION, CoreBTRPod
+from core_btr.demo_suite import DEFAULT_DEMO_BUNDLE, load_demo_bundle
 
-BUNDLE_PATH = os.environ.get("BTR_BUNDLE_PATH", "artifacts/duke_pod.pt")
-pod = CoreBTRPod.load(BUNDLE_PATH)
+
+def _resolve_bundle_path() -> str:
+    env_path = os.environ.get("BTR_BUNDLE_PATH")
+    if env_path:
+        return env_path
+    return str(DEFAULT_DEMO_BUNDLE)
+
+
+BUNDLE_PATH = _resolve_bundle_path()
+pod = load_demo_bundle() if Path(BUNDLE_PATH).resolve() == DEFAULT_DEMO_BUNDLE.resolve() else CoreBTRPod.load(BUNDLE_PATH, expected_sha256=os.environ.get("BTR_BUNDLE_SHA256"))
 
 mcp = FastMCP("CoreBTR-Constellation-Pod")
 
@@ -42,19 +52,22 @@ def diagnose_artiq_run_drift(scan_steps: List[Dict[str, Any]], top_k: int = 5) -
 
 
 mcp_app = mcp.http_app(path="/mcp")
-app = FastAPI(title="Core BTR Drop-In Pod", lifespan=mcp_app.lifespan)
+app = FastAPI(title="Core BTR Drop-In Pod", version=ENGINE_VERSION, lifespan=mcp_app.lifespan)
 app.mount("/mcp-server", mcp_app)
 
 
 class LiveWindowRequest(BaseModel):
     events: List[Dict[str, Any]]
-    top_k: int = 5
+    top_k: int = Field(default=5, ge=1, le=1000)
 
 
 @app.get("/health")
 def health():
     return {
         "status": "READY_FROZEN",
+        "engine_version": ENGINE_VERSION,
+        "bundle_format": BUNDLE_FORMAT,
+        "bundle_sha256": pod.bundle_sha256,
         "indexed_entities": len(pod.db_ids),
         "admitted_lenses": pod.audit.admitted_lenses,
         "max_pairwise_spearman": round(pod.audit.max_pairwise_spearman, 4),
@@ -63,8 +76,13 @@ def health():
     }
 
 
+@app.get("/audit")
+def audit():
+    return pod.to_sr11_7_audit_dict(local_egress_blocked=False)
+
+
 @app.get("/similar/{entity_id}")
-def similar_by_id(entity_id: str, top_k: int = 5):
+def similar_by_id(entity_id: str, top_k: int = Query(default=5, ge=1, le=1000)):
     res = pod.query_by_id(entity_id=entity_id, top_k=top_k)
     if res["status"] == "NOT_IN_CORPUS":
         raise HTTPException(status_code=404, detail=res)

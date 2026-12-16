@@ -138,7 +138,14 @@ class ViewpointBuilder:
             raise ValueError(
                 f"INSUFFICIENT_HISTORY: Got {len(events)} rows, require >= {self.contract.min_tokens}."
             )
+        if not all(isinstance(event, dict) for event in events):
+            raise ValueError("FAIL_CLOSED: Events must be objects.")
         tmp = pd.DataFrame(events)
+        required = set(self.contract.role_cols + self.contract.num_cols)
+        if self.contract.time_col:
+            required.add(self.contract.time_col)
+        if not required.intersection(tmp.columns):
+            raise ValueError("FAIL_CLOSED: No recognized event fields.")
         tmp[self.contract.entity_col] = "__live__"
         _, _, views_np, masks_np = self.transform_dataframe(tmp)
         return {k: views_np[k][0] for k in self.VIEW_NAMES}, masks_np[0]
@@ -149,6 +156,8 @@ class ViewpointBuilder:
 
         if c.num_cols:
             raw_num = grp.reindex(columns=c.num_cols, fill_value=np.nan).to_numpy(dtype=np.float64)
+            if np.isinf(raw_num).any():
+                raise ValueError("FAIL_CLOSED: Infinite numeric input.")
             is_na = np.isnan(raw_num).astype(np.float32)
             is_zero = ((~np.isnan(raw_num)) & (raw_num == 0.0)).astype(np.float32)
             med = np.array([c.num_medians[col] for col in c.num_cols], dtype=np.float64)
